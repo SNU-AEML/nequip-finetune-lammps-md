@@ -1,0 +1,118 @@
+# =============================================================
+# NequIP MD (NVT, fixed cell) through the LAMMPS ML-IAP interface
+# heating -> equilibration -> production, 1 fs timestep
+# Per-element MSD (diffusion) and on-the-fly VACF (vibrational density of states)
+#
+# Command-line variables (defaults below):
+#   -var T 500.0  -var MODEL model.nequip.lmp.pt  -var DATA structure.data  -var NPROD 500000  -var SEED 12345
+# This file is written for three atom types (1 = Li, 2 = Al, 3 = F). For another system edit the lines
+# marked [ELEMENTS]: pair_coeff, groups, MSD/VACF computes, the fix print lines and dump_modify.
+# =============================================================
+
+variable      T      index 500.0
+variable      MODEL  index model.nequip.lmp.pt
+variable      DATA   index structure.data
+variable      NPROD  index 500000
+variable      SEED   index 12345
+
+# -------- general --------
+units         metal           # eV / Angstrom / ps
+boundary      p p p
+atom_style    atomic
+atom_modify   map yes
+newton        on              # required for ML-IAP
+
+# -------- structure --------
+read_data     ${DATA}
+
+# -------- potential: NequIP via ML-IAP --------
+#   file made by: nequip-prepare-lmp-mliap <checkpoint or package> model.nequip.lmp.pt
+pair_style    mliap unified ${MODEL} 0
+pair_coeff    * * Li Al F                                   # [ELEMENTS] type 1 -> Li, type 2 -> Al, type 3 -> F
+
+# -------- neighbor list --------
+neighbor      2.0 bin
+neigh_modify  every 1 delay 0 check yes
+
+# -------- timestep --------
+timestep      0.001           # 1 fs (needed for the vibrational analysis)
+
+# -------- output --------
+thermo        100             # every 100 steps = 0.1 ps
+thermo_style  custom step time temp pe ke etotal press vol
+
+# Per-element MSD                                           # [ELEMENTS]
+group         Li type 1
+group         Al type 2
+group         F  type 3
+compute       msd_Li Li msd com yes
+compute       msd_Al Al msd com yes
+compute       msd_F  F  msd com yes
+
+# Restart files (every 5 ps = 5000 steps, alternating A/B)
+restart       5000 restart.A restart.B
+
+# =============================================================
+# STAGE 1: HEATING  100 K -> T  over 5 ps
+# =============================================================
+print           "==== STAGE 1: HEATING 100 -> ${T} K, 5 ps ===="
+
+velocity      all create 100.0 ${SEED} dist gaussian mom yes rot yes
+fix           thermo_log all print 100 "$(step) $(time) $(temp) $(pe) $(ke) $(etotal) $(c_msd_Li[4]) $(c_msd_Al[4]) $(c_msd_F[4])" file thermo_heat.dat screen no title "step time temp pe ke etot msd_Li msd_Al msd_F"
+
+# Nose-Hoover NVT; Tdamp = 100*timestep = 0.1 ps
+fix           nvt1 all nvt temp 100.0 ${T} 0.1
+run           5000
+
+unfix         nvt1
+unfix         thermo_log
+
+# =============================================================
+# STAGE 2: EQUILIBRATION at T, 10 ps
+# =============================================================
+print           "==== STAGE 2: EQUILIBRATION at ${T} K, 10 ps ===="
+
+fix           thermo_log all print 100 "$(step) $(time) $(temp) $(pe) $(ke) $(etotal) $(c_msd_Li[4]) $(c_msd_Al[4]) $(c_msd_F[4])" file thermo_eq.dat screen no title "step time temp pe ke etot msd_Li msd_Al msd_F"
+
+fix           nvt2 all nvt temp ${T} ${T} 0.1
+run           10000
+
+unfix         nvt2
+unfix         thermo_log
+
+# Reset the MSD reference at the start of production                # [ELEMENTS]
+uncompute     msd_Li
+uncompute     msd_Al
+uncompute     msd_F
+compute       msd_Li Li msd com yes
+compute       msd_Al Al msd com yes
+compute       msd_F  F  msd com yes
+
+# =============================================================
+# STAGE 3: PRODUCTION at T, NPROD steps (default 500,000 = 500 ps)
+# =============================================================
+print           "==== STAGE 3: PRODUCTION at ${T} K, ${NPROD} steps ===="
+
+fix           thermo_log all print 100 "$(step) $(time) $(temp) $(pe) $(ke) $(etotal) $(c_msd_Li[4]) $(c_msd_Al[4]) $(c_msd_F[4])" file thermo_prod.dat screen no title "step time temp pe ke etot msd_Li msd_Al msd_F"
+
+# --- Trajectory (unwrapped coordinates), every 100 steps = 100 fs ---
+dump          1 all custom 100 traj.lammpstrj id type element xu yu zu
+dump_modify   1 element Li Al F sort id                     # [ELEMENTS]
+
+# --- On-the-fly VACF -> VDOS (small files) ---
+# velocity autocorrelation every step, time lags up to 4096 steps (4.096 ps), written every 5000 steps
+compute       vacf    all vacf
+compute       vacf_Li Li  vacf                              # [ELEMENTS]
+compute       vacf_Al Al  vacf
+compute       vacf_F  F   vacf
+fix           vacf_all all ave/correlate 1 4096 5000 c_vacf[4]    type auto file vacf_all.dat ave running
+fix           vacf_el  all ave/correlate 1 4096 5000 c_vacf_Li[4] c_vacf_Al[4] c_vacf_F[4] type auto file vacf_element.dat ave running
+
+fix           nvt3 all nvt temp ${T} ${T} 0.1
+run           ${NPROD}
+
+unfix         nvt3
+unfix         thermo_log
+
+write_data    final.data
+print         "==== MD FINISHED ===="

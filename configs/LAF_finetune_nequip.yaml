@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: Apache-2.0
+# NequIP fine-tuning config for the Li-Al-F (LAF) fluoride solid-electrolyte model.
+# Resolved Hydra config of the run of 2026-05-03 (nequip 0.17.1, 3 x NVIDIA H200, DDP).
+# Base model: NequIP-OAM-L-0.1 (download it and set the three /path/to/... entries).
+# Training data: an extended XYZ file of DFT frames (energy, forces, stress); set data.split_dataset.file_path.
+# Test-set errors of this run are listed in ../metrics.csv.
+run:
+- train
+- test
+cutoff_radius: ${cutoff_radius_from_package:/path/to/NequIP-OAM-L-0.1.nequip.zip}
+chemical_symbols:
+- Li
+- Al
+- F
+model_type_names: ${type_names_from_package:/path/to/NequIP-OAM-L-0.1.nequip.zip}
+monitored_metric: val0_epoch/weighted_sum
+data:
+  _target_: nequip.data.datamodule.ASEDataModule
+  seed: 456
+  split_dataset:
+    file_path: combined_training.extxyz
+    train: 0.8
+    val: 0.1
+    test: 0.1
+  transforms:
+  - _target_: nequip.data.transforms.ChemicalSpeciesToAtomTypeMapper
+    model_type_names: ${model_type_names}
+    chemical_species_to_atom_type_map: ${list_to_identity_dict:${chemical_symbols}}
+  - _target_: nequip.data.transforms.NeighborListTransform
+    r_max: ${cutoff_radius}
+  train_dataloader:
+    _target_: torch.utils.data.DataLoader
+    batch_size: 16
+    num_workers: 0
+    shuffle: true
+  val_dataloader:
+    _target_: torch.utils.data.DataLoader
+    batch_size: 32
+    num_workers: ${data.train_dataloader.num_workers}
+    shuffle: false
+  test_dataloader: ${data.val_dataloader}
+  stats_manager:
+    _target_: nequip.data.CommonDataStatisticsManager
+    dataloader_kwargs:
+      batch_size: 64
+    type_names: ${model_type_names}
+trainer:
+  _target_: lightning.Trainer
+  accelerator: gpu
+  devices: 3
+  enable_checkpointing: true
+  max_epochs: 500
+  max_time: '16:16:00:00'
+  log_every_n_steps: 20
+  deterministic: true
+  benchmark: false
+  strategy: ddp
+  logger:
+    _target_: lightning.pytorch.loggers.TensorBoardLogger
+    save_dir: outputs/tensorboard_logs
+    name: nequip
+    version: ${hydra:job.name}
+  callbacks:
+  - _target_: lightning.pytorch.callbacks.EarlyStopping
+    monitor: ${monitored_metric}
+    min_delta: 1.0e-05
+    patience: 30
+  - _target_: lightning.pytorch.callbacks.ModelCheckpoint
+    monitor: ${monitored_metric}
+    dirpath: ${hydra:runtime.output_dir}
+    filename: best
+    save_last: true
+  - _target_: lightning.pytorch.callbacks.LearningRateMonitor
+    logging_interval: epoch
+training_module:
+  _target_: nequip.train.EMALightningModule
+  ema_decay: 0.9995
+  loss:
+    _target_: nequip.train.MetricsManager
+    metrics:
+    - name: per_atom_energy_mse
+      field:
+        _target_: nequip.data.PerAtomModifier
+        field: total_energy
+      coeff: 1.0
+      metric:
+        _target_: nequip.train.MeanSquaredError
+    - name: forces_huber_stratified
+      field: forces
+      coeff: 10.0
+      metric:
+        _target_: nequip.train.StratifiedHuberForceLoss
+        delta_dict:
+          0.0: 0.01
+          1.0: 0.1
+          10.0: 1.0
+    - name: stress_mse
+      field: stress
+      coeff: 100.0
+      metric:
+        _target_: nequip.train.MeanSquaredError
+  val_metrics:
+    _target_: nequip.train.EnergyForceStressMetrics
+    coeffs:
+      per_atom_energy_mae: 1.0
+      per_atom_energy_rmse: 1.0
+      forces_mae: 1.0
+      forces_rmse: 1.0
+      stress_mae: 1.0
+      stress_rmse: 1.0
+  train_metrics: ${training_module.val_metrics}
+  test_metrics: ${training_module.val_metrics}
+  optimizer:
+    _target_: torch.optim.AdamW
+    lr: 1.0e-06
+  lr_scheduler:
+    scheduler:
+      _target_: torch.optim.lr_scheduler.ReduceLROnPlateau
+      factor: 0.8
+      patience: 25
+      threshold: 0.0001
+      min_lr: 1.0e-07
+    monitor: ${monitored_metric}
+    interval: epoch
+    frequency: 1
+  model:
+    _target_: nequip.model.modify
+    modifiers:
+    - modifier: modify_PerTypeScaleShift
+      shifts:
+        Li: -0.29727562
+        Al: -0.23483794
+        F: -0.45821366
+      scales: ${training_data_stats:per_type_forces_rms}
+      shifts_trainable: true
+      scales_trainable: false
+    model:
+      _target_: nequip.model.ModelFromPackage
+      package_path: /path/to/NequIP-OAM-L-0.1.nequip.zip
+      compile_mode: eager

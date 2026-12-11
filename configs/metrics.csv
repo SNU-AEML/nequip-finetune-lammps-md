@@ -1,0 +1,2 @@
+model,date,framework,base_model,train_structures,test_energy_rmse_meV_per_atom,test_force_rmse_meV_per_A,gpus
+LAF_finetuned,2026-05-03,nequip 0.17.1,NequIP-OAM-L-0.1,8956,2.52153,27.4587,3 x NVIDIA H200

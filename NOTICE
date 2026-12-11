@@ -1,0 +1,14 @@
+NequIP fine-tuning and LAMMPS MD workflow on NVIDIA H200 GPUs
+Copyright 2026 Kisuk Kang
+
+This research was supported by the "Advanced GPU Utilization Support Program" funded by the
+Government of the Republic of Korea (Ministry of Science and ICT).
+
+Third-party software that is used but NOT included or redistributed:
+- NequIP and the foundation model NequIP-OAM-L-0.1 (see https://nequip.readthedocs.io)
+- LAMMPS (https://www.lammps.org), built with KOKKOS and ML-IAP
+- VASP (requires a license from VASP Software GmbH); POTCAR files are not included
+- ASE, NumPy, PyTorch
+
+configs/LAF_finetune_nequip.yaml follows the structure of the NequIP example configurations.
+Data in examples/dft_samples/ are licensed under CC BY 4.0.

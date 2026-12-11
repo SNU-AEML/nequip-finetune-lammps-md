@@ -1,0 +1,75 @@
+# =============================================================
+# NequIP MD - RESTART / EXTEND the production stage of in.nvt.lammps
+# run_md_restart.sh links the newer of restart.A/restart.B to restart.latest.
+#
+# Command-line variables (defaults below):
+#   -var T 500.0  -var MODEL model.nequip.lmp.pt  -var NEXTRA 10000000
+# Written for three atom types (1 = Li, 2 = Al, 3 = F); edit the lines marked [ELEMENTS] for another system.
+# =============================================================
+
+variable      T      index 500.0
+variable      MODEL  index model.nequip.lmp.pt
+variable      NEXTRA index 10000000
+
+# -------- general --------
+units         metal
+boundary      p p p
+atom_style    atomic
+atom_modify   map yes
+newton        on
+
+# -------- restore the checkpoint --------
+read_restart  restart.latest
+
+# -------- potential: must be given again after read_restart --------
+pair_style    mliap unified ${MODEL} 0
+pair_coeff    * * Li Al F                                   # [ELEMENTS]
+
+# -------- neighbor list --------
+neighbor      2.0 bin
+neigh_modify  every 1 delay 0 check yes
+
+# -------- timestep (must match the original run) --------
+timestep      0.001
+
+# -------- output --------
+thermo        100
+thermo_style  custom step time temp pe ke etotal press vol
+
+# groups and computes are not stored in a restart file -> define them again     # [ELEMENTS]
+group         Li type 1
+group         Al type 2
+group         F  type 3
+compute       msd_Li Li msd com yes
+compute       msd_Al Al msd com yes
+compute       msd_F  F  msd com yes
+# Note: the MSD reference is reset to the positions at the restart step, so the msd_* columns of
+#       thermo_prod.dat start again from 0 here. For a continuous MSD use the unwrapped trajectory files.
+
+# keep writing checkpoints
+restart       5000 restart.A restart.B
+
+# thermo log: append to the production file (empty title -> no second header line)
+fix           thermo_log all print 100 "$(step) $(time) $(temp) $(pe) $(ke) $(etotal) $(c_msd_Li[4]) $(c_msd_Al[4]) $(c_msd_F[4])" append thermo_prod.dat screen no title ""
+
+# trajectory: separate file (the boundary frame appears in both files; drop one when merging)
+dump          1 all custom 100 traj.restart.lammpstrj id type element xu yu zu
+dump_modify   1 element Li Al F sort id                     # [ELEMENTS]
+
+# VACF: the autocorrelation needs a continuous velocity history -> start again, separate files
+compute       vacf    all vacf
+compute       vacf_Li Li  vacf                              # [ELEMENTS]
+compute       vacf_Al Al  vacf
+compute       vacf_F  F   vacf
+fix           vacf_all all ave/correlate 1 4096 5000 c_vacf[4]    type auto file vacf_all.restart.dat ave running
+fix           vacf_el  all ave/correlate 1 4096 5000 c_vacf_Li[4] c_vacf_Al[4] c_vacf_F[4] type auto file vacf_element.restart.dat ave running
+
+# additional production: NEXTRA more steps from the current step (not "upto")
+#   1 ns = 1,000,000 steps at 1 fs
+fix           nvt3 all nvt temp ${T} ${T} 0.1
+run           ${NEXTRA}
+
+unfix         nvt3
+unfix         thermo_log
+write_data    final.data
+print         "==== MD EXTEND FINISHED ===="
