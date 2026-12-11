@@ -1,4 +1,4 @@
-# NequIP fine-tuning and LAMMPS MD workflow on NVIDIA H200 GPUs
+# NequIP fine-tuning and LAMMPS MD workflow on GPUs
 
 Scripts and inputs for building a machine-learning interatomic potential (MLIP) for a battery material from DFT
 data and using it for long molecular dynamics (MD):
